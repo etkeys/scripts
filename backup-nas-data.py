@@ -17,7 +17,9 @@
 #   ./backup-nas-data.py [-d DESTINATION_ROOT] [-v]
 #
 # Arguments:
+#   -B, --full-backup       Do not hardlink to existing files in a previous backup. Download existing files fresh.
 #   -d, --destination-root  Root directory for backups (default: ~/nas_backup)
+#   -s, --snapshot          Target a specific snapshot; otherwise, the most recent will be used
 #   -v, --verbose          Enable verbose output
 #
 # Configuration:
@@ -52,7 +54,7 @@ import yaml
 from pathlib import Path
 from datetime import datetime
 from tempfile import gettempdir
-from typing import Dict, Iterator
+from typing import Any, Dict, Iterator
 
 # Exit codes
 EXIT_SUCCESS = 0
@@ -67,13 +69,17 @@ DEFAULT_BACKUP_ROOT_DIR = Path.home() / "nas_backup"
 SSH_HOST = "nas001"
 
 class BackupExecutor:
-    def __init__(self, destination_root: str, verbose: bool = False):
+    def __init__(self, destination_root: str, full_backup: bool, target_snapshot: str, verbose: bool = False):
         self.verbose = verbose
         self.destination_root = Path(destination_root)
+        self.full_backup = full_backup
+        self.link_destination_dir = None
+        self.link_destination_date = None
         self.snapshot_name = ""
         self.snapshot_date = ""
-        self.snapshot_backup_dir = ""
-        self.log_dir = ""
+        self.snapshot_backup_dir = Path("")
+        self.target_snapshot = target_snapshot
+        self.log_dir = Path("")
 
         self.config_file = self.destination_root / "config.yaml"
 
@@ -212,6 +218,9 @@ class BackupExecutor:
                 return False
 
             rsync_cmd = ['rsync', '--archive', '--verbose']
+            if self.link_destination_dir is not None and not self.full_backup:
+                link_dest_dir = self.link_destination_dir / destination_dir_name
+                rsync_cmd.extend(['--link-dest', f"{link_dest_dir}/"])
             if rsync_extra_args:
                 rsync_cmd.extend(rsync_extra_args)
             rsync_cmd.extend([f"{SSH_HOST}:{remote_dir}/", f"{destination_dir}/"])
@@ -273,10 +282,19 @@ class BackupExecutor:
         snapshots = [line.split('@')[1] for line in snapshots.split('\n') if line]
         snapshots = filter(lambda x: x.startswith('auto-weekly-'), snapshots)
         snapshots = sorted(set(snapshots))
+        if self.target_snapshot is not None:
+            snapshots = list(filter(lambda x: x.endswith(self.target_snapshot), snapshots))
+            if len(snapshots) < 1:
+                print(f"Could not find target snapshot '{self.target_snapshot}'.")
+                return False
         self.snapshot_name = snapshots[-1]  # Use the latest snapshot
         self.snapshot_date = self.snapshot_name.replace('auto-weekly-', '')
 
         self.snapshot_backup_dir = self.destination_root / self.snapshot_date
+
+        self.link_destination_date = self.get_previous_snapshot_date()
+        if self.link_destination_date is not None:
+            self.link_destination_dir = self.destination_root / self.link_destination_date
 
         # create snapshot backup dir if it doesn't exist
         try:
@@ -287,11 +305,20 @@ class BackupExecutor:
 
         return True
 
+    def get_previous_snapshot_date(self):
+        root = Path(self.destination_root)
+        subdirs = sorted([d.name for d in root.iterdir() if d.is_dir() and d.name != 'lost+found'])
+
+        if subdirs:
+            return subdirs[-1]
+        else:
+            return None
+
 def main():
     """Entry point with argument parsing"""
     parser = argparse.ArgumentParser(
         description="Backup NAS data using a single multi-document YAML configuration file",
-        add_help=True
+        add_help=True,
     )
     parser.add_argument(
         '-d', '--destination-root', 
@@ -299,6 +326,18 @@ def main():
         type=str,
         default=str(DEFAULT_BACKUP_ROOT_DIR),
         help='The root directory where backups will be stored (default: ~/nas_backup)'
+    )
+    parser.add_argument(
+        '-B', '--full-backup',
+        action='store_true',
+        help='Do not hardlink to existing files in a previous backup. Download existing files fresh.'
+    )
+    parser.add_argument(
+        '-s', '--snapshot',
+        action='store',
+        type=str,
+        default=None,
+        help='A specific snapshot to target; otherwise, most recent will be used'
     )
     parser.add_argument(
         '-v', '--verbose', 
@@ -312,6 +351,8 @@ def main():
     
     backup_executor = BackupExecutor(
         destination_root=args.destination_root,
+        full_backup=args.full_backup,
+        target_snapshot=args.snapshot,
         verbose=args.verbose)
     return backup_executor.main()
 
