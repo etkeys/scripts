@@ -29,11 +29,6 @@ for arg in "$@"; do
     esac
 done
 
-if [[ $EUID -ne 0 ]]; then
-    echo "Run with sudo (certbot writes to /etc/letsencrypt)." >&2
-    exit 1
-fi
-
 if ! command -v certbot >/dev/null 2>&1; then
     echo "certbot not found. Install: sudo snap install certbot --classic" >&2
     exit 1
